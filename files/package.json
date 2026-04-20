@@ -1,0 +1,17 @@
+{
+  "name": "rbac-analyzer-cli",
+  "version": "1.0.0",
+  "description": "RBAC Policy Analyzer — runs in terminal via Ollama",
+  "main": "analyze.js",
+  "type": "module",
+  "scripts": {
+    "analyze": "node analyze.js",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "chalk": "^5.6.2"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC"
+}

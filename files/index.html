@@ -1,0 +1,1441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RBAC Analyzer — AI-Powered Policy Auditor</title>
+  <meta name="description" content="Analyze RBAC policies for security violations using local AI via Ollama. Detects SoD conflicts, privilege escalation, and more." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    /* ── Reset & Tokens ─────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:         #080a0e;
+      --surface:    #0e1117;
+      --surface2:   #141820;
+      --border:     rgba(255,255,255,0.06);
+      --border-hi:  rgba(0,229,255,0.25);
+      --cyan:       #00e5ff;
+      --cyan-dim:   rgba(0,229,255,0.12);
+      --cyan-glow:  rgba(0,229,255,0.06);
+      --green:      #00ffaa;
+      --yellow:     #ffd60a;
+      --orange:     #ff6b35;
+      --red:        #ff3366;
+      --text:       #e8eaf0;
+      --text-muted: rgba(232,234,240,0.45);
+      --text-dim:   rgba(232,234,240,0.25);
+      --radius:     12px;
+      --radius-sm:  8px;
+      --mono:       'JetBrains Mono', 'Fira Code', monospace;
+      --sans:       'Inter', system-ui, sans-serif;
+      --transition: 0.2s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+    }
+
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+
+    /* ── Noise texture overlay ──────────────────────────── */
+    body::before {
+      content: '';
+      position: fixed;
+      inset: 0;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
+      background-size: 200px;
+      pointer-events: none;
+      z-index: 1000;
+      opacity: 0.4;
+    }
+
+    /* ══ Layout ════════════════════════════════════════════ */
+    .app {
+      display: grid;
+      grid-template-rows: 56px 1fr;
+      height: 100vh;
+    }
+
+    /* ── Header ─────────────────────────────────────────── */
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(8,10,14,0.8);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      position: relative;
+      z-index: 10;
+    }
+
+    .logo {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .logo-icon {
+      width: 28px;
+      height: 28px;
+      background: linear-gradient(135deg, var(--cyan), rgba(0,229,255,0.4));
+      border-radius: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 16px rgba(0,229,255,0.3);
+    }
+
+    .logo-icon svg { width: 16px; height: 16px; }
+
+    .logo-text {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .logo-text span {
+      color: var(--cyan);
+    }
+
+    .header-meta {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .model-badge {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      font-size: 11px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+    }
+
+    .model-badge .dot {
+      width: 6px;
+      height: 6px;
+      background: var(--green);
+      border-radius: 50%;
+      box-shadow: 0 0 8px var(--green);
+      animation: pulse-dot 2s ease-in-out infinite;
+    }
+
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; box-shadow: 0 0 8px var(--green); }
+      50% { opacity: 0.5; box-shadow: 0 0 4px var(--green); }
+    }
+
+    .help-btn {
+      width: 28px;
+      height: 28px;
+      border: 1px solid var(--border);
+      border-radius: 50%;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      transition: var(--transition);
+    }
+    .help-btn:hover { border-color: var(--border-hi); color: var(--cyan); }
+
+    /* ── Main Grid ──────────────────────────────────────── */
+    main {
+      display: grid;
+      grid-template-columns: 1fr 420px;
+      overflow: hidden;
+    }
+
+    /* ── Left Panel ─────────────────────────────────────── */
+    .panel-left {
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .panel-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      height: 44px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      flex-shrink: 0;
+    }
+
+    .toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .preset-btn {
+      padding: 4px 10px;
+      font-size: 11px;
+      font-family: var(--sans);
+      color: var(--text-muted);
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: var(--transition);
+      white-space: nowrap;
+    }
+    .preset-btn:hover {
+      background: var(--surface2);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .preset-btn.active {
+      background: var(--cyan-dim);
+      border-color: var(--border-hi);
+      color: var(--cyan);
+    }
+
+    .toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .line-count {
+      font-size: 11px;
+      color: var(--text-dim);
+      font-family: var(--mono);
+    }
+
+    .clear-btn {
+      padding: 4px 8px;
+      font-size: 11px;
+      font-family: var(--sans);
+      color: var(--text-dim);
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: var(--transition);
+    }
+    .clear-btn:hover { color: var(--red); border-color: rgba(255,51,102,0.2); }
+
+    /* ── Editor ─────────────────────────────────────────── */
+    .editor-wrap {
+      flex: 1;
+      overflow: hidden;
+      display: flex;
+      position: relative;
+    }
+
+    .line-numbers {
+      width: 48px;
+      padding: 20px 0;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      padding-right: 12px;
+      overflow: hidden;
+      flex-shrink: 0;
+      user-select: none;
+    }
+
+    .line-num {
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 21px;
+      color: var(--text-dim);
+    }
+
+    #policy-editor {
+      flex: 1;
+      background: var(--bg);
+      color: #c9d1d9;
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 21px;
+      padding: 20px 20px 20px 16px;
+      border: none;
+      outline: none;
+      resize: none;
+      overflow-y: auto;
+      tab-size: 4;
+      caret-color: var(--cyan);
+      scrollbar-width: thin;
+      scrollbar-color: var(--border) transparent;
+    }
+
+    #policy-editor::placeholder {
+      color: var(--text-dim);
+      font-family: var(--mono);
+    }
+
+    #policy-editor::-webkit-scrollbar { width: 4px; }
+    #policy-editor::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+    /* ── Analyze Bar ─────────────────────────────────────── */
+    .analyze-bar {
+      padding: 16px 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: var(--surface);
+      flex-shrink: 0;
+    }
+
+    .analyze-btn {
+      flex: 1;
+      height: 40px;
+      background: linear-gradient(135deg, rgba(0,229,255,0.15), rgba(0,229,255,0.08));
+      border: 1px solid var(--border-hi);
+      border-radius: var(--radius-sm);
+      color: var(--cyan);
+      font-family: var(--sans);
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: var(--transition);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .analyze-btn::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(135deg, rgba(0,229,255,0.08), transparent);
+      opacity: 0;
+      transition: var(--transition);
+    }
+
+    .analyze-btn:hover::before { opacity: 1; }
+    .analyze-btn:hover {
+      background: linear-gradient(135deg, rgba(0,229,255,0.22), rgba(0,229,255,0.12));
+      box-shadow: 0 0 24px rgba(0,229,255,0.15), inset 0 0 12px rgba(0,229,255,0.05);
+      transform: translateY(-1px);
+    }
+
+    .analyze-btn:active { transform: translateY(0); }
+
+    .analyze-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    .analyze-btn .btn-icon {
+      width: 16px;
+      height: 16px;
+    }
+
+    .spinner-ring {
+      width: 16px;
+      height: 16px;
+      border: 2px solid rgba(0,229,255,0.2);
+      border-top-color: var(--cyan);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      display: none;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ── Right Panel ─────────────────────────────────────── */
+    .panel-right {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      background: var(--surface);
+    }
+
+    .results-header {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+
+    .results-title {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .results-actions {
+      display: flex;
+      gap: 6px;
+    }
+
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      border: 1px solid var(--border);
+      background: transparent;
+      border-radius: 6px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-dim);
+      transition: var(--transition);
+    }
+    .icon-btn:hover { border-color: var(--border-hi); color: var(--cyan); }
+    .icon-btn svg { width: 12px; height: 12px; }
+
+    .results-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border) transparent;
+    }
+    .results-body::-webkit-scrollbar { width: 4px; }
+    .results-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+    /* ── Empty State ─────────────────────────────────────── */
+    .empty-state {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      text-align: center;
+      padding: 40px;
+    }
+
+    .empty-icon {
+      width: 48px;
+      height: 48px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-dim);
+      margin-bottom: 4px;
+    }
+
+    .empty-icon svg { width: 22px; height: 22px; }
+
+    .empty-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .empty-sub {
+      font-size: 12px;
+      color: var(--text-dim);
+      line-height: 1.6;
+      max-width: 220px;
+    }
+
+    /* ── Verdict Card ─────────────────────────────────────── */
+    .verdict-card {
+      border-radius: var(--radius);
+      padding: 20px;
+      margin-bottom: 16px;
+      border: 1px solid;
+      position: relative;
+      overflow: hidden;
+      animation: slide-up 0.3s ease;
+    }
+
+    @keyframes slide-up {
+      from { opacity: 0; transform: translateY(8px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    .verdict-card::before {
+      content: '';
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 1px;
+    }
+
+    .verdict-card.blocked {
+      background: rgba(255,51,102,0.06);
+      border-color: rgba(255,51,102,0.2);
+    }
+    .verdict-card.blocked::before { background: linear-gradient(90deg, transparent, var(--red), transparent); }
+
+    .verdict-card.warned {
+      background: rgba(255,214,10,0.04);
+      border-color: rgba(255,214,10,0.2);
+    }
+    .verdict-card.warned::before { background: linear-gradient(90deg, transparent, var(--yellow), transparent); }
+
+    .verdict-card.approved {
+      background: rgba(0,255,170,0.04);
+      border-color: rgba(0,255,170,0.18);
+    }
+    .verdict-card.approved::before { background: linear-gradient(90deg, transparent, var(--green), transparent); }
+
+    .verdict-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+
+    .verdict-label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .verdict-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .verdict-name {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    /* ── Risk Gauge ─────────────────────────────────────── */
+    .risk-gauge-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+
+    .risk-gauge {
+      position: relative;
+      width: 80px;
+      height: 80px;
+    }
+
+    .risk-gauge svg { width: 80px; height: 80px; transform: rotate(-90deg); }
+
+    .gauge-track {
+      fill: none;
+      stroke: rgba(255,255,255,0.05);
+      stroke-width: 6;
+    }
+
+    .gauge-fill {
+      fill: none;
+      stroke-width: 6;
+      stroke-linecap: round;
+      stroke-dasharray: 200;
+      stroke-dashoffset: 200;
+      transition: stroke-dashoffset 1s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+    }
+
+    .gauge-center {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .gauge-score {
+      font-size: 18px;
+      font-weight: 700;
+      font-family: var(--mono);
+      line-height: 1;
+    }
+
+    .gauge-label {
+      font-size: 9px;
+      color: var(--text-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-top: 2px;
+    }
+
+    /* ── Fix Summary ─────────────────────────────────────── */
+    .fix-summary {
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.6;
+    }
+
+    /* ── Compliance Flags ───────────────────────────────── */
+    .flags-section {
+      margin-bottom: 16px;
+      animation: slide-up 0.35s ease;
+    }
+
+    .section-label {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+      margin-bottom: 8px;
+    }
+
+    .flags-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .flag-chip {
+      padding: 3px 10px;
+      background: rgba(255,107,53,0.1);
+      border: 1px solid rgba(255,107,53,0.25);
+      border-radius: 20px;
+      font-size: 11px;
+      color: var(--orange);
+      font-family: var(--mono);
+    }
+
+    /* ── Issues List ─────────────────────────────────────── */
+    .issues-section {
+      margin-bottom: 16px;
+      animation: slide-up 0.4s ease;
+    }
+
+    .issues-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .issue-card {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: var(--transition);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .issue-card::before {
+      content: '';
+      position: absolute;
+      left: 0; top: 0; bottom: 0;
+      width: 2px;
+    }
+
+    .issue-card.sev-critical::before { background: var(--red); }
+    .issue-card.sev-high::before     { background: var(--orange); }
+    .issue-card.sev-medium::before   { background: var(--yellow); }
+    .issue-card.sev-low::before      { background: var(--cyan); }
+
+    .issue-card:hover {
+      border-color: rgba(255,255,255,0.1);
+      background: rgba(255,255,255,0.04);
+    }
+
+    .issue-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+    }
+
+    .issue-type {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .sev-badge {
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-family: var(--mono);
+    }
+
+    .sev-badge.critical { background: rgba(255,51,102,0.15); color: var(--red); border: 1px solid rgba(255,51,102,0.3); }
+    .sev-badge.high     { background: rgba(255,107,53,0.15); color: var(--orange); border: 1px solid rgba(255,107,53,0.3); }
+    .sev-badge.medium   { background: rgba(255,214,10,0.12); color: var(--yellow); border: 1px solid rgba(255,214,10,0.3); }
+    .sev-badge.low      { background: rgba(0,229,255,0.1);  color: var(--cyan);   border: 1px solid rgba(0,229,255,0.2); }
+
+    .issue-affected {
+      font-size: 11px;
+      font-family: var(--mono);
+      color: var(--cyan);
+      margin-bottom: 6px;
+    }
+
+    .issue-desc {
+      font-size: 11px;
+      color: var(--text-muted);
+      line-height: 1.55;
+      margin-bottom: 6px;
+    }
+
+    .issue-harm {
+      font-size: 11px;
+      color: rgba(255,107,53,0.8);
+      line-height: 1.5;
+      display: flex;
+      gap: 5px;
+    }
+
+    .issue-harm-icon { flex-shrink: 0; margin-top: 1px; }
+
+    /* ── Fixed Policy ─────────────────────────────────────── */
+    .fixed-section {
+      animation: slide-up 0.45s ease;
+    }
+
+    .fixed-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+
+    .copy-btn {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-family: var(--sans);
+      color: var(--text-muted);
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      cursor: pointer;
+      transition: var(--transition);
+    }
+    .copy-btn:hover { border-color: var(--border-hi); color: var(--cyan); }
+    .copy-btn svg { width: 11px; height: 11px; }
+
+    .fixed-code {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.7;
+      color: #b0c4d8;
+      white-space: pre;
+      overflow-x: auto;
+      overflow-y: auto;
+      max-height: 240px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border) transparent;
+    }
+    .fixed-code::-webkit-scrollbar { width: 4px; height: 4px; }
+    .fixed-code::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+    /* ── Loading Overlay ─────────────────────────────────── */
+    .loading-state {
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      height: 100%;
+      text-align: center;
+      padding: 40px;
+    }
+
+    .loading-state.active { display: flex; }
+
+    .loading-rings {
+      position: relative;
+      width: 52px;
+      height: 52px;
+    }
+
+    .ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      animation: ring-spin 2s linear infinite;
+    }
+
+    .ring:nth-child(1) {
+      border-top-color: var(--cyan);
+      animation-duration: 1.2s;
+    }
+
+    .ring:nth-child(2) {
+      inset: 6px;
+      border-top-color: rgba(0,229,255,0.4);
+      animation-duration: 1.8s;
+      animation-direction: reverse;
+    }
+
+    .ring:nth-child(3) {
+      inset: 12px;
+      border-top-color: rgba(0,229,255,0.2);
+      animation-duration: 2.5s;
+    }
+
+    @keyframes ring-spin { to { transform: rotate(360deg); } }
+
+    .loading-text {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-muted);
+    }
+    .loading-sub {
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    /* ── Error Toast ─────────────────────────────────────── */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(80px);
+      background: rgba(255,51,102,0.12);
+      border: 1px solid rgba(255,51,102,0.3);
+      border-radius: var(--radius-sm);
+      padding: 10px 16px;
+      font-size: 12px;
+      color: var(--red);
+      backdrop-filter: blur(12px);
+      transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+      z-index: 1000;
+      max-width: 380px;
+      text-align: center;
+    }
+    .toast.show { transform: translateX(-50%) translateY(0); }
+
+    /* ── Scrollbar global ───────────────────────────────── */
+    ::-webkit-scrollbar { width: 5px; }
+    ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+    /* ── Copy success flash ─────────────────────────────── */
+    @keyframes flash-green {
+      0%,100% { color: var(--text-muted); }
+      50% { color: var(--green); }
+    }
+    .copy-success { animation: flash-green 0.6s ease; }
+
+    /* ── Responsive ─────────────────────────────────────── */
+    @media (max-width: 800px) {
+      html, body { overflow: auto; }
+      .app { grid-template-rows: 56px auto; height: auto; }
+      main { grid-template-columns: 1fr; grid-template-rows: auto auto; }
+      .panel-left { min-height: 360px; border-right: none; border-bottom: 1px solid var(--border); }
+      .panel-right { height: auto; min-height: 400px; }
+    }
+  </style>
+</head>
+<body>
+
+<div class="app">
+
+  <!-- ─── Header ────────────────────────────────── -->
+  <header>
+    <div class="logo">
+      <div class="logo-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.5" stroke-linecap="round">
+          <path d="M12 2L3 7v5c0 5.25 3.75 10.15 9 11.25C17.25 22.15 21 17.25 21 12V7z"/>
+          <path d="M9 12l2 2 4-4" stroke="#000" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <span class="logo-text"><span>RBAC</span> Analyzer</span>
+    </div>
+    <div class="header-meta">
+      <div class="model-badge">
+        <span class="dot"></span>
+        <span id="model-label">llama3.1</span>
+      </div>
+      <button class="help-btn" id="help-toggle" title="Keyboard shortcuts">?</button>
+    </div>
+  </header>
+
+  <!-- ─── Main Content ──────────────────────────── -->
+  <main>
+
+    <!-- Left: Editor -->
+    <div class="panel-left">
+      <div class="panel-toolbar">
+        <div class="toolbar-left">
+          <button class="preset-btn active" id="preset-none" onclick="clearEditor()">New Policy</button>
+          <button class="preset-btn" id="preset-basic" onclick="loadPreset('basic')">Basic Sample</button>
+          <button class="preset-btn" id="preset-enterprise" onclick="loadPreset('enterprise')">Enterprise</button>
+        </div>
+        <div class="toolbar-right">
+          <span class="line-count" id="line-count">0 lines</span>
+        </div>
+      </div>
+
+      <div class="editor-wrap">
+        <div class="line-numbers" id="line-numbers"></div>
+        <textarea
+          id="policy-editor"
+          spellcheck="false"
+          placeholder="Paste or write your RBAC policy here…
+
+ROLE Admin {
+    CAN manage_users
+    CAN view_reports
+}
+
+USER alice {
+    ASSIGN Admin
+}"
+        ></textarea>
+      </div>
+
+      <div class="analyze-bar">
+        <button class="analyze-btn" id="analyze-btn" onclick="runAnalysis()">
+          <div class="spinner-ring" id="btn-spinner"></div>
+          <svg class="btn-icon" id="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <polygon points="13,2 3,14 12,14 11,22 21,10 12,10"/>
+          </svg>
+          <span id="btn-text">Analyze Policy</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Right: Results -->
+    <div class="panel-right">
+      <div class="results-header">
+        <span class="results-title">Analysis Report</span>
+        <div class="results-actions">
+          <button class="icon-btn" id="download-btn" onclick="downloadReport()" title="Download report">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="results-body" id="results-body">
+
+        <!-- Empty state -->
+        <div class="empty-state" id="empty-state">
+          <div class="empty-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <path d="M12 2L3 7v5c0 5.25 3.75 10.15 9 11.25C17.25 22.15 21 17.25 21 12V7z"/>
+            </svg>
+          </div>
+          <div class="empty-title">No analysis yet</div>
+          <div class="empty-sub">Write or paste an RBAC policy on the left, then click Analyze Policy to audit it with local AI.</div>
+        </div>
+
+        <!-- Loading state -->
+        <div class="loading-state" id="loading-state">
+          <div class="loading-rings">
+            <div class="ring"></div>
+            <div class="ring"></div>
+            <div class="ring"></div>
+          </div>
+          <div class="loading-text">Auditing policy…</div>
+          <div class="loading-sub">LLaMA is scanning for violations</div>
+        </div>
+
+        <!-- Results (populated dynamically) -->
+        <div id="results-content" style="display:none"></div>
+
+      </div>
+    </div>
+
+  </main>
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+<script>
+// ─── Config ──────────────────────────────────────────────────────────────────
+const OLLAMA_URL   = '/api/chat'; // proxied through server.js → no CORS
+const MODEL        = 'llama3.1';
+
+// ─── Presets ─────────────────────────────────────────────────────────────────
+const PRESETS = {
+  basic: `ROLE Cashier {
+    CAN process_payment
+    CAN view_ledger
+}
+
+ROLE Auditor {
+    CAN review_ledger
+    CAN view_ledger
+}
+
+ROLE Manager INHERITS Auditor {
+    CAN approve_refund
+    CAN process_payment
+}
+
+USER dave {
+    ASSIGN Cashier
+    ASSIGN Auditor
+}
+
+USER alice {
+    ASSIGN Manager
+}
+
+SOD_CONSTRAINT {
+    Cashier, Auditor
+}`,
+
+  enterprise: `ROLE Guest {
+    CAN view_public_content
+    CAN browse_catalog
+}
+
+ROLE StandardUser INHERITS Guest {
+    CAN post_content
+    CAN edit_own_profile
+}
+
+ROLE BillingClerk {
+    CAN view_invoices
+    CAN process_refund
+    CAN access_billing_info
+}
+
+ROLE BillingAuditor {
+    CAN view_invoices
+    CAN audit_transactions
+    CAN generate_financial_report
+}
+
+ROLE FinanceManager INHERITS BillingAuditor {
+    CAN approve_refund
+    CAN process_refund
+}
+
+ROLE Developer {
+    CAN push_code
+    CAN view_logs
+    CAN access_staging_db
+}
+
+ROLE SecurityAnalyst {
+    CAN view_audit_logs
+    CAN run_vulnerability_scan
+    CAN access_production_db
+}
+
+USER bob {
+    ASSIGN BillingClerk
+    ASSIGN BillingAuditor
+}
+
+USER eve {
+    ASSIGN SecurityAnalyst
+    ASSIGN Developer
+}
+
+USER frank {
+    ASSIGN FinanceManager
+    ASSIGN BillingClerk
+}
+
+USER grace {
+    ASSIGN StandardUser
+    ASSIGN GhostRole
+}
+
+SOD_CONSTRAINT {
+    BillingClerk, BillingAuditor
+}
+
+SOD_CONSTRAINT {
+    Developer, SecurityAnalyst
+}
+
+SOD_CONSTRAINT {
+    FinanceManager, BillingClerk
+}`
+};
+
+// ─── System Prompt ───────────────────────────────────────────────────────────
+const SYSTEM_PROMPT = `You are an expert RBAC (Role-Based Access Control) security compiler and analyst.
+
+You analyze RBAC DSL policies written in this format:
+- ROLE <name> { CAN <permission> ... }
+- ROLE <name> INHERITS <ParentRole> { CAN <permission> ... }
+- USER <name> { ASSIGN <Role> ... }
+- SOD_CONSTRAINT { <Role1>, <Role2> }
+
+Your job:
+1. Detect ALL security violations: SoD violations, circular inheritance, redundant permissions, privilege escalation via inheritance, undefined roles.
+2. Explain in plain English how each flaw could harm a real organization.
+3. Produce a COMPLETE corrected DSL policy ready to use.
+
+IMPORTANT: Return ONLY a valid JSON object. No markdown, no backticks, no extra text before or after. Just raw JSON.
+
+{
+  "verdict": "BLOCKED" | "APPROVED_WITH_WARNINGS" | "APPROVED",
+  "risk_score": <integer 0-100>,
+  "issues": [
+    {
+      "type": "SoD Violation" | "Circular Inheritance" | "Redundant Permission" | "Privilege Escalation" | "Undefined Role",
+      "severity": "CRITICAL" | "HIGH" | "MEDIUM" | "LOW",
+      "affected": "<role or user name>",
+      "description": "<what the flaw is>",
+      "real_world_harm": "<concrete harm this enables>"
+    }
+  ],
+  "fixed_policy": "<the complete corrected DSL with real newline characters>",
+  "fix_summary": "<2-3 sentences summarizing what was changed and why>",
+  "compliance_flags": ["<e.g. SOX violation>", "<e.g. HIPAA risk>"]
+}`;
+
+// ─── Editor Logic ─────────────────────────────────────────────────────────────
+const editor      = document.getElementById('policy-editor');
+const lineNumbers = document.getElementById('line-numbers');
+const lineCount   = document.getElementById('line-count');
+
+function updateLineNumbers() {
+  const lines = editor.value.split('\n').length;
+  lineCount.textContent = `${lines} line${lines !== 1 ? 's' : ''}`;
+  lineNumbers.innerHTML = Array.from({ length: lines }, (_, i) =>
+    `<span class="line-num">${i + 1}</span>`
+  ).join('');
+  // Sync scroll
+  lineNumbers.scrollTop = editor.scrollTop;
+}
+
+editor.addEventListener('input', updateLineNumbers);
+editor.addEventListener('scroll', () => { lineNumbers.scrollTop = editor.scrollTop; });
+
+// Tab key inserts spaces
+editor.addEventListener('keydown', e => {
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    const s = editor.selectionStart;
+    editor.value = editor.value.slice(0, s) + '    ' + editor.value.slice(editor.selectionEnd);
+    editor.selectionStart = editor.selectionEnd = s + 4;
+    updateLineNumbers();
+  }
+  // Ctrl+Enter to analyze
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    runAnalysis();
+  }
+});
+
+function clearEditor() {
+  editor.value = '';
+  updateLineNumbers();
+  setActivePreset('none');
+}
+
+function loadPreset(name) {
+  editor.value = PRESETS[name] || '';
+  updateLineNumbers();
+  setActivePreset(name);
+  editor.focus();
+}
+
+function setActivePreset(name) {
+  document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById(`preset-${name}`)?.classList.add('active');
+}
+
+updateLineNumbers();
+
+// ─── Model badge ─────────────────────────────────────────────────────────────
+document.getElementById('model-label').textContent = MODEL;
+
+// ─── Analysis ─────────────────────────────────────────────────────────────────
+let lastResult = null;
+
+async function runAnalysis() {
+  const policy = editor.value.trim();
+  if (!policy) { showToast('Please enter a policy to analyze.'); return; }
+
+  setLoading(true);
+
+  try {
+    const res = await fetch(OLLAMA_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: MODEL,
+        stream: false,
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user',   content: `Analyze this RBAC policy. Return ONLY the JSON object:\n\n${policy}` }
+        ]
+      })
+    });
+
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`Ollama returned HTTP ${res.status}: ${txt.slice(0, 200)}`);
+    }
+
+    const data = await res.json();
+    const raw  = data.message?.content || '';
+    const result = parseJSON(raw);
+    lastResult = result;
+    renderResults(result);
+
+  } catch (e) {
+    if (e.message.includes('Failed to fetch') || e.message.includes('ECONNREFUSED') || e.message.includes('NetworkError')) {
+      showToast('Cannot connect to Ollama. Run: OLLAMA_ORIGINS=* ollama serve');
+    } else {
+      showToast(e.message.slice(0, 120));
+    }
+    setLoading(false);
+    showEmpty();
+  }
+}
+
+function parseJSON(raw) {
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (!match) throw new Error('Model returned no valid JSON. Try a larger model.');
+  let s = match[0];
+  s = s.replace(/:\s*`([^`]*)`/g, (_, inner) => {
+    const e = inner.replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/\n/g,'\\n').replace(/\r/g,'\\r').replace(/\t/g,'\\t');
+    return `: "${e}"`;
+  });
+  s = s.replace(/,\s*([}\]])/g, '$1');
+  s = s.replace(/"((?:[^"\\]|\\.)*)"/gs, m => m.replace(/\n/g,'\\n').replace(/\r/g,'\\r').replace(/\t/g,'\\t'));
+  try { return JSON.parse(s); }
+  catch {
+    const cleaned = s.replace(/[\x00-\x1F\x7F]/g, c => {
+      if (c==='\n') return '\\n'; if (c==='\r') return '\\r'; if (c==='\t') return '\\t'; return '';
+    });
+    return JSON.parse(cleaned);
+  }
+}
+
+// ─── Render ───────────────────────────────────────────────────────────────────
+function renderResults(r) {
+  setLoading(false);
+  document.getElementById('empty-state').style.display     = 'none';
+  document.getElementById('loading-state').classList.remove('active');
+  const content = document.getElementById('results-content');
+  content.style.display = 'block';
+
+  const vcls = r.verdict === 'BLOCKED' ? 'blocked' :
+               r.verdict === 'APPROVED_WITH_WARNINGS' ? 'warned' : 'approved';
+  const vDot = vcls === 'blocked' ? 'var(--red)' : vcls === 'warned' ? 'var(--yellow)' : 'var(--green)';
+  const vColor = vDot;
+  const vLabel = r.verdict === 'BLOCKED' ? '✕  Blocked' :
+                 r.verdict === 'APPROVED_WITH_WARNINGS' ? '⚠  Approved with Warnings' : '✓  Approved — Clean';
+
+  // Gauge maths
+  const circumference = 200;
+  const score   = Math.max(0, Math.min(100, r.risk_score || 0));
+  const offset  = circumference - (score / 100) * circumference;
+  const gColor  = score > 70 ? 'var(--red)' : score > 40 ? 'var(--yellow)' : 'var(--green)';
+
+  const flagsHTML = (r.compliance_flags?.length > 0)
+    ? `<div class="flags-section">
+        <div class="section-label">Compliance Flags</div>
+        <div class="flags-list">${r.compliance_flags.map(f => `<span class="flag-chip">${esc(f)}</span>`).join('')}</div>
+       </div>`
+    : '';
+
+  const issuesHTML = (r.issues?.length > 0)
+    ? `<div class="issues-section">
+        <div class="section-label">Issues Found &mdash; ${r.issues.length}</div>
+        <div class="issues-list">
+          ${r.issues.map((iss, i) => issueCard(iss, i)).join('')}
+        </div>
+       </div>`
+    : `<div class="issues-section">
+        <div class="section-label">Issues Found</div>
+        <p style="font-size:12px;color:var(--green);display:flex;gap:6px;align-items:center;">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>
+          No violations detected. Policy is clean.
+        </p>
+       </div>`;
+
+  const fixedHTML = r.fixed_policy && r.issues?.length > 0
+    ? `<div class="fixed-section">
+        <div class="fixed-header">
+          <div class="section-label">Corrected Policy</div>
+          <button class="copy-btn" onclick="copyFixed()" id="copy-btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>
+            </svg>
+            Copy
+          </button>
+        </div>
+        <pre class="fixed-code" id="fixed-code">${esc(r.fixed_policy)}</pre>
+       </div>`
+    : '';
+
+  content.innerHTML = `
+    <div class="verdict-card ${vcls}">
+      <div class="verdict-top">
+        <div class="verdict-label">
+          <span class="verdict-dot" style="background:${vDot};box-shadow:0 0 8px ${vDot}"></span>
+          <span class="verdict-name" style="color:${vColor}">${vLabel}</span>
+        </div>
+      </div>
+
+      <div class="risk-gauge-wrap">
+        <div class="risk-gauge">
+          <svg viewBox="0 0 80 80">
+            <circle class="gauge-track" cx="40" cy="40" r="32"/>
+            <circle class="gauge-fill" id="gauge-fill" cx="40" cy="40" r="32"
+              stroke="${gColor}"
+              style="stroke-dashoffset:${circumference}"/>
+          </svg>
+          <div class="gauge-center">
+            <span class="gauge-score" style="color:${gColor}" id="gauge-num">0</span>
+            <span class="gauge-label">risk</span>
+          </div>
+        </div>
+      </div>
+
+      ${r.fix_summary ? `<p class="fix-summary">${esc(r.fix_summary)}</p>` : ''}
+    </div>
+
+    ${flagsHTML}
+    ${issuesHTML}
+    ${fixedHTML}
+  `;
+
+  // Animate gauge
+  requestAnimationFrame(() => {
+    const fill = document.getElementById('gauge-fill');
+    if (fill) {
+      fill.style.strokeDashoffset = offset;
+    }
+    animateNumber('gauge-num', 0, score, 900);
+  });
+}
+
+function issueCard(iss, idx) {
+  const sev = (iss.severity || '').toLowerCase();
+  return `
+    <div class="issue-card sev-${sev}" style="animation-delay:${idx * 0.06}s">
+      <div class="issue-top">
+        <span class="issue-type">${esc(iss.type)}</span>
+        <span class="sev-badge ${sev}">${esc(iss.severity)}</span>
+      </div>
+      <div class="issue-affected">${esc(iss.affected)}</div>
+      <div class="issue-desc">${esc(iss.description)}</div>
+      ${iss.real_world_harm ? `<div class="issue-harm">
+        <span class="issue-harm-icon">⚠</span>
+        <span>${esc(iss.real_world_harm)}</span>
+      </div>` : ''}
+    </div>
+  `;
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+function esc(s) {
+  return String(s || '')
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+function animateNumber(id, from, to, duration) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const start = performance.now();
+  function tick(now) {
+    const p = Math.min((now - start) / duration, 1);
+    const ease = 1 - Math.pow(1 - p, 3);
+    el.textContent = Math.round(from + (to - from) * ease);
+    if (p < 1) requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+}
+
+function setLoading(on) {
+  const btn     = document.getElementById('analyze-btn');
+  const spinner = document.getElementById('btn-spinner');
+  const icon    = document.getElementById('btn-icon');
+  const text    = document.getElementById('btn-text');
+  const loading = document.getElementById('loading-state');
+
+  if (on) {
+    btn.disabled = true;
+    spinner.style.display = 'block';
+    icon.style.display    = 'none';
+    text.textContent      = 'Analyzing…';
+    document.getElementById('empty-state').style.display    = 'none';
+    document.getElementById('results-content').style.display = 'none';
+    loading.classList.add('active');
+  } else {
+    btn.disabled = false;
+    spinner.style.display = 'none';
+    icon.style.display    = 'block';
+    text.textContent      = 'Analyze Policy';
+    loading.classList.remove('active');
+  }
+}
+
+function showEmpty() {
+  document.getElementById('empty-state').style.display     = 'flex';
+  document.getElementById('results-content').style.display = 'none';
+  document.getElementById('loading-state').classList.remove('active');
+}
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 4000);
+}
+
+function copyFixed() {
+  const code = document.getElementById('fixed-code');
+  if (!code) return;
+  navigator.clipboard.writeText(code.textContent).then(() => {
+    const btn = document.getElementById('copy-btn');
+    btn.classList.add('copy-success');
+    btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="11" height="11"><polyline points="20 6 9 17 4 12"/></svg> Copied!`;
+    setTimeout(() => {
+      btn.classList.remove('copy-success');
+      btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="11" height="11"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg> Copy`;
+    }, 2000);
+  });
+}
+
+function downloadReport() {
+  if (!lastResult) { showToast('Run an analysis first.'); return; }
+  const blob = new Blob([JSON.stringify(lastResult, null, 2)], { type: 'application/json' });
+  const a    = document.createElement('a');
+  a.href     = URL.createObjectURL(blob);
+  a.download = `rbac-report-${Date.now()}.json`;
+  a.click();
+}
+
+// ─── CORS note in console ─────────────────────────────────────────────────────
+console.log('%cRBAC Analyzer', 'color:#00e5ff;font-weight:bold;font-size:18px;');
+console.log('%cMake sure Ollama is running with CORS enabled:\nOLLAMA_ORIGINS=* ollama serve', 'color:#aaa;font-size:12px;');
+</script>
+</body>
+</html>

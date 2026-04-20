@@ -1,0 +1,23 @@
+ROLE Cashier {
+    CAN process_payment
+}
+
+ROLE Auditor {
+    CAN review_ledger
+}
+
+ROLE Manager INHERITS Auditor {
+    CAN approve_refund
+}
+
+USER dave {
+    ASSIGN Cashier
+}
+
+USER alice {
+    ASSIGN Manager
+}
+
+SOD_CONSTRAINT {
+    Cashier, Manager
+}
